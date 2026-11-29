@@ -274,6 +274,27 @@ def get_games(user_id: int) -> str:
     return (row["games"] if row else None) or ""
 
 
+# 2026-11-25：比魯開場講「今天是你加入的第幾天」。註冊那天算第 1 天。
+_JOIN_DAYS_SQL = """
+    SELECT (current_date - created_at::date) + 1 AS join_days
+    FROM users WHERE user_id = %s;
+"""
+
+
+def get_join_days(user_id: int) -> int:
+    """查不到或算不出來就回 0，比魯收到 0 就不講天數。"""
+    conn = get_db_conn()
+    try:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(_JOIN_DAYS_SQL, (user_id,))
+            row = cur.fetchone()
+    finally:
+        conn.close()
+    if not row or row["join_days"] is None:
+        return 0
+    return max(int(row["join_days"]), 1)
+
+
 # 2026-11-23：比魯首次歡迎。欄位由 schema_assistant_welcome.sql 建立。
 _WELCOMED_SQL = """
     SELECT assistant_welcomed_at IS NOT NULL AS welcomed
@@ -413,6 +434,7 @@ def build_chat_reply(user_id: int, req: dict) -> dict:
         "toldFacts": req.get("toldFacts", ""),
         "lastFactId": req.get("lastFactId", ""),
         "firstTime": first_time,
+        "joinDays": get_join_days(user_id),
     }
 
     result = call_worker(payload)
