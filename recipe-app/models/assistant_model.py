@@ -89,13 +89,15 @@ _SUMMARY_SQL = """
         AND ended_at::date = current_date
     ) ex ON true
     LEFT JOIN LATERAL (
-      SELECT string_agg(t.task_name, '、' ORDER BY dt.slot_no) AS done
-      FROM daily_tasks dt
-      JOIN tasks t ON t.task_id = dt.task_id
-      JOIN user_task_progress p ON p.daily_task_id = dt.daily_task_id
-      WHERE dt.user_id = base.uid
-        AND dt.task_date = current_date
+      -- 2026-11-29：今天做完的任務全部算（每日任務、NPC 給的都算），跟「活動紀錄」那一頁一致。
+      -- 原本只算 daily_tasks，NPC 任務（清出椰子小路、搬地瓜…）都漏掉。
+      -- 照完成的先後排；同一個任務做兩次就出現兩次（比魯會講「完成了 6 個任務」）。
+      SELECT string_agg(t.task_name, '、' ORDER BY COALESCE(p.rewarded_at, p.completed_at)) AS done
+      FROM user_task_progress p
+      JOIN tasks t ON t.task_id = p.task_id
+      WHERE p.user_id = base.uid
         AND p.status IN ('completed', 'claimable', 'rewarded')
+        AND COALESCE(p.rewarded_at, p.completed_at)::date = current_date
     ) tk ON true
     LEFT JOIN LATERAL (
       SELECT count(*) AS played
