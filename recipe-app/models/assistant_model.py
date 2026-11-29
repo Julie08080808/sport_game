@@ -274,6 +274,40 @@ def get_games(user_id: int) -> str:
     return (row["games"] if row else None) or ""
 
 
+# 2026-11-23：比魯首次歡迎。欄位由 schema_assistant_welcome.sql 建立。
+_WELCOMED_SQL = """
+    SELECT assistant_welcomed_at IS NOT NULL AS welcomed
+    FROM users WHERE user_id = %s;
+"""
+
+_MARK_WELCOMED_SQL = """
+    UPDATE users SET assistant_welcomed_at = now()
+    WHERE user_id = %s AND assistant_welcomed_at IS NULL;
+"""
+
+
+def needs_welcome(user_id: int) -> bool:
+    """這個人還沒被比魯歡迎過。查不到帳號就當作不用歡迎。"""
+    conn = get_db_conn()
+    try:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(_WELCOMED_SQL, (user_id,))
+            row = cur.fetchone()
+    finally:
+        conn.close()
+    return bool(row) and not row["welcomed"]
+
+
+def mark_welcomed(user_id: int) -> None:
+    conn = get_db_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(_MARK_WELCOMED_SQL, (user_id,))
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def get_recipe_candidates(profile: dict) -> str:
     """
     篩選後的候選菜名，頓號分隔，最多三道。
@@ -345,6 +379,10 @@ def build_chat_reply(user_id: int, req: dict) -> dict:
     summary = get_summary(user_id)
     games = get_games(user_id)
 
+    # 2026-11-23：第一次打開比魯（開場，沒有 userMessage）就請 Worker 講歡迎詞。
+    is_opening = not (req.get("userMessage") or "").strip()
+    first_time = is_opening and needs_welcome(user_id)
+
     # 硬性規則：有登記過敏原就不給食譜候選（見 recipe_filter.sql 開頭）。
     if profile["allergies"]:
         recipes = ""
@@ -374,6 +412,14 @@ def build_chat_reply(user_id: int, req: dict) -> dict:
         "wantFact": req.get("wantFact", False),
         "toldFacts": req.get("toldFacts", ""),
         "lastFactId": req.get("lastFactId", ""),
+        "firstTime": first_time,
     }
 
-    return call_worker(payload)
+    result = call_worker(payload)
+
+    # 歡迎詞真的送到長輩手上才記下來。
+    # Worker 失敗回固定話的話不記，下次打開再歡迎一次。
+    if first_time and result.get("reply") != FALLBACK_REPLY:
+        mark_welcomed(user_id)
+
+    return result
