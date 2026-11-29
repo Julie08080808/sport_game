@@ -13,6 +13,7 @@ assistant_queries.sql、recipe_filter.sql。
 """
 import logging
 import os
+import re
 from datetime import date
 
 import httpx
@@ -131,7 +132,23 @@ _GAMES_SQL = """
 # 對應 recipe_filter.sql 的五層篩選；:allergies 在呼叫這支之前就已經保證是空陣列
 # （有過敏原的長輩，上層根本不會呼叫這個函式），NOT EXISTS 那段留著當防線。
 _RECIPE_FILTER_SQL = """
-    SELECT r.id, r.title
+    SELECT r.id, r.title,
+      -- 2026-11-29：這道菜屬不屬於長輩問的那一類（第一個符合的類別）。沒問到時三個參數都是 NULL，一律 false。
+      (   (%(k1_title)s::text IS NOT NULL AND r.title ~ %(k1_title)s::text)
+       OR (%(k1_ingr)s::text IS NOT NULL AND EXISTS (
+             SELECT 1 FROM recipe_ingredients ri JOIN ingredients i ON i.id = ri.ingredient_id
+             WHERE ri.recipe_id = r.id AND i."name" ~ %(k1_ingr)s::text))
+       OR (%(k1_cat)s::text IS NOT NULL AND EXISTS (
+             SELECT 1 FROM categories c WHERE c.id = r.category_id AND c."name" = %(k1_cat)s::text))
+      ) AS asked_hit,
+      -- 屬不屬於長輩這句話提到的任何一類（「香菇雞湯」同時提到雞和香菇）
+      (   (%(any_title)s::text IS NOT NULL AND r.title ~ %(any_title)s::text)
+       OR (%(any_ingr)s::text IS NOT NULL AND EXISTS (
+             SELECT 1 FROM recipe_ingredients ri JOIN ingredients i ON i.id = ri.ingredient_id
+             WHERE ri.recipe_id = r.id AND i."name" ~ %(any_ingr)s::text))
+       OR EXISTS (
+             SELECT 1 FROM categories c WHERE c.id = r.category_id AND c."name" = ANY(%(any_cat)s::text[]))
+      ) AS asked_any
     FROM recipes r
     WHERE
       -- 「水果」分類是單一水果（蘋果、木瓜…），不是菜；規格要的是菜名。
@@ -202,6 +219,8 @@ _RECIPE_FILTER_SQL = """
         )
       )
     ORDER BY
+      asked_hit DESC,
+      asked_any DESC,
       (SELECT count(*)
          FROM recipe_health_evaluations he
         WHERE he.recipe_id = r.id
@@ -329,15 +348,76 @@ def mark_welcomed(user_id: int) -> None:
         conn.close()
 
 
-def get_recipe_candidates(profile: dict) -> str:
+# 2026-11-29：長輩問哪一類菜，候選食譜就先挑那一類。
+# 取代 2026-11-25「問哪種食材就先挑哪種」（那份沒有上線）。
+#
+# 每一列：(類別, 長輩的話裡要有的字, 菜名比對, 食材名稱比對, 食譜頁分類)
+#   第 2 欄：Python 正規表示式，比對長輩這句話
+#   第 3、4 欄：PostgreSQL 正規表示式（~），比對 recipes.title、ingredients.name；None = 不比
+#   第 5 欄：categories.name；None = 不比
+# 由上往下找，第一個符合的就是 askedKind。
+# 前 11 列的類別名稱和順序要跟比魯（Worker safety.ts 的 RECIPE_KINDS）一樣——
+# 比魯只在 askedKind 跟它自己判斷的一樣時才相信 askedRecipes。
+# 後面的埔里特產比魯沒有列（它用自己的在地食材回答），這裡只用來排序。
+_ASKED_KINDS = [
+    ("豬肉", r"豬|排骨|五花|里肌|梅花肉|滷肉",
+     "豬|排骨|五花|里肌|梅花|蹄膀|肉燥|滷肉", "豬(?!油)|排骨|五花|里肌|梅花|蹄膀|絞肉", None),
+    ("牛肉", r"牛肉|牛排|牛腩|牛腱|牛筋|牛小排|牛雜",
+     "牛(肉|排|腩|腱|筋|小排|雜)", "牛(肉|排|腩|腱|筋|小排|雜)", None),
+    ("雞肉", r"雞(?!蛋|精|粉)", "雞(?!蛋|精|粉)", "雞(?!蛋|精|粉|高湯)", None),
+    ("鴨肉", r"鴨(?!蛋)", "鴨(?!蛋)", "鴨(?!蛋)", None),
+    ("羊肉", r"羊肉|羊排|羊腩", "羊(?!奶|乳)", "羊(肉|排|腩)", None),
+    ("魚", r"(?<!鯛)魚(?!露|燒)|鮭魚|虱目",
+     "魚(?!露|燒)|鮭|鱸|虱目|鯖|鱈", "魚(?!露)|鮭|鱸|虱目|鯖|鱈", None),
+    ("海鮮", r"海鮮|蝦|蟹|蛤|蜊|蚵|花枝|透抽|魷魚|小卷|干貝",
+     "蝦|蟹|蛤|蜊|蚵|花枝|透抽|魷|小卷|干貝|海鮮", "蝦|蟹|蛤|蜊|蚵|花枝|透抽|魷|小卷|干貝", None),
+    ("蛋", r"蛋(?!糕|塔|捲|黃酥)", "蛋(?!糕|塔|捲)", "蛋", None),
+    ("甜點", r"甜點|點心|甜的|甜食|甜湯|下午茶|蛋糕|布丁|糕點", None, None, "點心"),
+    ("早餐", r"早餐|早點", None, None, "早餐"),
+    # 埔里、南投特產（只用來排序）
+    ("茭白筍", r"茭白筍|筊白筍|美人腿", "茭白筍|筊白筍|美人腿", "茭白筍|筊白筍|美人腿", None),
+    ("百香果", r"百香果", "百香果", "百香果", None),
+    ("香菇", r"香菇", "香菇", "香菇", None),
+    ("紅甘蔗", r"紅甘蔗", "紅甘蔗", "紅甘蔗", None),
+    ("茶", r"茶葉|烏龍茶|紅茶|凍頂|高山茶", "烏龍茶|紅茶|凍頂|茶葉", "烏龍茶|紅茶|凍頂|茶葉", None),
+    ("梅子", r"梅子|青梅", "梅子|青梅|梅汁", "梅子|青梅|梅汁", None),
+    ("香蕉", r"香蕉", "香蕉", "香蕉", None),
+    ("葡萄", r"葡萄", "葡萄", "葡萄", None),
+    ("竹筍", r"竹筍|麻竹筍|桂竹筍|冬筍|綠竹筍", "竹筍|冬筍", "竹筍|冬筍", None),
+    ("草莓", r"草莓", "草莓", "草莓", None),
+    ("龍眼", r"龍眼", "龍眼", "龍眼", None),
+    ("山藥", r"山藥", "山藥", "山藥", None),
+    # 湯放最後：「茭白筍湯的食譜」要先算茭白筍
+    ("湯", r"(?<![雞魚])湯(?!圓|匙)", "湯(?!圓)", None, None),
+]
+
+
+def asked_recipe_kinds(message: str) -> list:
+    """長輩這句話問到的類別，照 _ASKED_KINDS 的順序。沒問到回空串列。"""
+    message = message or ""
+    return [k for k in _ASKED_KINDS if re.search(k[1], message)]
+
+
+def _any_of(patterns) -> str | None:
+    """把幾個 PostgreSQL 正規表示式接成「任何一個」。全部是 None 就回 None。"""
+    pats = [p for p in patterns if p]
+    return "|".join("(" + p + ")" for p in pats) if pats else None
+
+
+def get_recipe_candidates(profile: dict, message: str = "") -> tuple:
     """
     篩選後的候選菜名，頓號分隔，最多三道。
+    回傳 (候選菜名, askedKind, askedRecipes)：
+      askedKind    長輩這句話問到的類別（第一個符合的），沒問到是 ""
+      askedRecipes 候選裡屬於那一類的菜名，頓號分隔；沒有是 ""
 
     硬性規則（見 recipe_filter.sql 開頭）：呼叫端要先確認
     profile["allergies"] 是空字串才能呼叫這支；這裡仍把 allergies
     當參數傳入當防線，但正常情況下應該永遠是空陣列。
     """
     today = date.today()
+    kinds = asked_recipe_kinds(message)
+    first = kinds[0] if kinds else (None, None, None, None, None)
     params = {
         "allergies": _split_pipe(profile.get("allergies", "")),
         "diet_type": profile.get("diet_type") or "None",
@@ -346,6 +426,13 @@ def get_recipe_candidates(profile: dict) -> str:
         "need_soft": bool(profile.get("need_soft")),
         "month": today.month,
         "limit": MAX_RECIPES,
+        # 2026-11-29
+        "k1_title": first[2],
+        "k1_ingr": first[3],
+        "k1_cat": first[4],
+        "any_title": _any_of(k[2] for k in kinds),
+        "any_ingr": _any_of(k[3] for k in kinds),
+        "any_cat": [k[4] for k in kinds if k[4]],
     }
 
     conn = get_db_conn()
@@ -356,7 +443,10 @@ def get_recipe_candidates(profile: dict) -> str:
     finally:
         conn.close()
 
-    return "、".join(r["title"] for r in rows)
+    titles = "、".join(r["title"] for r in rows)
+    if not kinds:
+        return titles, "", ""
+    return titles, first[0], "、".join(r["title"] for r in rows if r["asked_hit"])
 
 
 def call_worker(payload: dict) -> dict:
@@ -405,10 +495,12 @@ def build_chat_reply(user_id: int, req: dict) -> dict:
     first_time = is_opening and needs_welcome(user_id)
 
     # 硬性規則：有登記過敏原就不給食譜候選（見 recipe_filter.sql 開頭）。
+    asked_kind, asked_recipes = "", ""
     if profile["allergies"]:
         recipes = ""
     else:
-        recipes = get_recipe_candidates(profile)
+        recipes, asked_kind, asked_recipes = get_recipe_candidates(
+            profile, req.get("userMessage", ""))
 
     payload = {
         "topic": req.get("topic") or "閒聊",
@@ -416,6 +508,8 @@ def build_chat_reply(user_id: int, req: dict) -> dict:
         "model": WORKER_MODEL,
         "summary": summary,
         "recipes": recipes,
+        "askedKind": asked_kind,
+        "askedRecipes": asked_recipes,
         "games": games,
         "profile": {
             "displayName": profile["displayName"],
