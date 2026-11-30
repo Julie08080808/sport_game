@@ -3,7 +3,7 @@
 {% block page_title %}長者活動管理{% endblock %}
 {% block page_subtitle %}搜尋長者、比較運動參與情況，並查看個人詳細紀錄{% endblock %}
 {% block content %}
-<section class="panel"><h2>搜尋與篩選</h2>
+<section class="panel filter-panel"><img class="panel-npc" src="/static/care/images/npc-monkey.png" alt="" aria-hidden="true"><h2>搜尋與篩選</h2>
 <form method="get" action="/care/residents" class="filter-bar">
 <label><span>長者姓名</span><input name="q" value="{{ q }}" placeholder="輸入姓名搜尋"></label>
 <fieldset><legend>運動類型（可複選）</legend><div class="choices">{% for key,label in category_labels.items() %}<label><input type="checkbox" name="cat" value="{{ key }}" {% if key in selected_categories %}checked{% endif %}><span>{{ label }}</span></label>{% endfor %}</div></fieldset>
