@@ -12,7 +12,7 @@ router = APIRouter(
 )
 templates = Jinja2Templates(directory="views")
 
-CATEGORY_LABELS = {"hand": "手部", "leg": "腳部", "ball": "球類", "full_body": "全身"}
+CATEGORY_LABELS = {"hand": "手部", "leg": "腳部", "ball": "球類"}
 RANGE_LABELS = {"week": "最近 7 天", "month": "最近 30 天", "year": "最近 12 個月"}
 
 

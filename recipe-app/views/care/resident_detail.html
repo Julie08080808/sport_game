@@ -14,13 +14,11 @@
 {% set total_hand = breakdown.hand.total %}
 {% set total_leg = breakdown.leg.total %}
 {% set total_ball = breakdown.ball.total %}
-{% set total_full = breakdown.full_body.total %}
-{% set grand_total = total_hand + total_leg + total_ball + total_full %}
+{% set grand_total = total_hand + total_leg + total_ball %}
 <div class="stat-grid">
   <article class="stat-card"><div class="stat-icon soft-blue">手</div><div><span>{{ range_label }}手部完成</span><strong>{{ total_hand }}</strong></div></article>
   <article class="stat-card"><div class="stat-icon soft-green">腳</div><div><span>{{ range_label }}腳部完成</span><strong>{{ total_leg }}</strong></div></article>
   <article class="stat-card"><div class="stat-icon soft-orange">球</div><div><span>{{ range_label }}壓力球完成</span><strong>{{ total_ball }}</strong></div></article>
-  <article class="stat-card"><div class="stat-icon soft-purple">身</div><div><span>{{ range_label }}全身完成</span><strong>{{ total_full }}</strong></div></article>
 </div>
 
 <section class="panel">
@@ -43,12 +41,12 @@
 
 {% if trend %}
 <section class="panel table-panel"><div class="table-wrap"><table>
-<thead><tr><th>日期</th><th>手</th><th>腳</th><th>球</th><th>全身</th><th>合計</th></tr></thead>
+<thead><tr><th>日期</th><th>手</th><th>腳</th><th>球</th><th>合計</th></tr></thead>
 <tbody>
 {% for p in trend %}
 <tr>
-  <td>{{ p.date }}</td><td>{{ p.hand }}</td><td>{{ p.leg }}</td><td>{{ p.ball }}</td><td>{{ p.full_body }}</td>
-  <td><strong>{{ p.hand + p.leg + p.ball + p.full_body }}</strong></td>
+  <td>{{ p.date }}</td><td>{{ p.hand }}</td><td>{{ p.leg }}</td><td>{{ p.ball }}</td>
+  <td><strong>{{ p.hand + p.leg + p.ball }}</strong></td>
 </tr>
 {% endfor %}
 </tbody></table></div></section>
@@ -79,9 +77,9 @@
 if (typeof Chart !== "undefined") { Chart.defaults.font.family = "Noto Sans TC, Microsoft JhengHei, sans-serif"; Chart.defaults.color = "#8A7260"; Chart.defaults.borderColor = "#F0E4D0"; Chart.defaults.plugins.legend.labels.usePointStyle = true; }
 {% if grand_total > 0 %}
 const breakdownData = {{ breakdown | tojson }};
-const bucketOrder = ['hand', 'leg', 'ball', 'full_body'];
+const bucketOrder = ['hand', 'leg', 'ball'];
 const bucketLabels = {{ category_labels | tojson }};
-const bucketColors = { hand: '#E8894A', leg: '#8FB05C', ball: '#F2C94C', full_body: '#6A7BA8' };
+const bucketColors = { hand: '#E8894A', leg: '#8FB05C', ball: '#F2C94C' };
 
 if (typeof Chart !== "undefined") new Chart(document.getElementById('breakdownChart'), {
   type: 'doughnut',
@@ -129,7 +127,6 @@ if (typeof Chart !== "undefined") new Chart(document.getElementById('trendChart'
       { label: '手', data: {{ trend | map(attribute='hand') | list | tojson }}, backgroundColor: '#E8894A', maxBarThickness: 56, borderRadius: 4 },
       { label: '腳', data: {{ trend | map(attribute='leg') | list | tojson }}, backgroundColor: '#8FB05C', maxBarThickness: 56, borderRadius: 4 },
       { label: '球', data: {{ trend | map(attribute='ball') | list | tojson }}, backgroundColor: '#F2C94C', maxBarThickness: 56, borderRadius: 4 },
-      { label: '全身', data: {{ trend | map(attribute='full_body') | list | tojson }}, backgroundColor: '#6A7BA8', maxBarThickness: 56, borderRadius: 4 },
     ],
   },
   options: {

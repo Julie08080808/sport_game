@@ -28,12 +28,12 @@
 
 {% if trend %}
 <section class="panel table-panel"><div class="table-title"><h2>每日詳細數據</h2></div><div class="table-wrap"><table>
-<thead><tr><th>日期</th><th>手</th><th>腳</th><th>球</th><th>全身</th><th>當日合計</th></tr></thead>
+<thead><tr><th>日期</th><th>手</th><th>腳</th><th>球</th><th>當日合計</th></tr></thead>
 <tbody>
 {% for p in trend %}
 <tr>
-  <td>{{ p.date }}</td><td>{{ p.hand }}</td><td>{{ p.leg }}</td><td>{{ p.ball }}</td><td>{{ p.full_body }}</td>
-  <td><strong>{{ p.hand + p.leg + p.ball + p.full_body }}</strong></td>
+  <td>{{ p.date }}</td><td>{{ p.hand }}</td><td>{{ p.leg }}</td><td>{{ p.ball }}</td>
+  <td><strong>{{ p.hand + p.leg + p.ball }}</strong></td>
 </tr>
 {% endfor %}
 </tbody></table></div></section>
@@ -52,7 +52,6 @@ if (typeof Chart !== "undefined") new Chart(document.getElementById('centerTrend
       { label: '手', data: {{ trend | map(attribute='hand') | list | tojson }}, backgroundColor: '#E8894A', maxBarThickness: 56, borderRadius: 4 },
       { label: '腳', data: {{ trend | map(attribute='leg') | list | tojson }}, backgroundColor: '#8FB05C', maxBarThickness: 56, borderRadius: 4 },
       { label: '球', data: {{ trend | map(attribute='ball') | list | tojson }}, backgroundColor: '#F2C94C', maxBarThickness: 56, borderRadius: 4 },
-      { label: '全身', data: {{ trend | map(attribute='full_body') | list | tojson }}, backgroundColor: '#6A7BA8', maxBarThickness: 56, borderRadius: 4 },
     ],
   },
   options: {

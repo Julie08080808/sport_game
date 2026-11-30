@@ -6,25 +6,28 @@
   可以看到中心內所有老人（歸屬模型：中心層級，不是指派到個別照護者）。
 - 每一個查詢都要帶 care_center_id 做範圍限制，避免跨中心看到別人的資料。
 
-運動分類（互斥三類 + 全身，跟 exercise_definitions 對應）：
+運動分類（互斥三類，跟 exercise_definitions 對應）：
   球（ball）：input_type = 'ball_pressure'（不分手腳，壓力球動作都算這類）
   手（hand）：exercise_category = 'hand' 且不是壓力球
   腳（leg） ：exercise_category = 'leg'  且不是壓力球
-  全身（full_body）：其餘（目前只有 FULL_BODY_WALK）
+不屬於以上三類的運動（目前只有 FULL_BODY_WALK 這個全身類）一律從照護中心後台的
+統計/篩選/圖表排除，不會被算進任何分類或總數裡。
 """
 from config.database import get_db_conn, db_transaction
 from psycopg2.extras import RealDictCursor
 
 from services.password_hashing import hash_password, verify_password
 
-VALID_CATEGORIES = ("hand", "leg", "ball", "full_body")
+VALID_CATEGORIES = ("hand", "leg", "ball")
+
+# 只保留手/腳/球三類，其餘一律排除（見上方說明）。
+_CATEGORY_FILTER_SQL = "(ed.input_type = 'ball_pressure' OR ed.exercise_category IN ('hand', 'leg'))"
 
 _BUCKET_CASE_SQL = """
     CASE
         WHEN ed.input_type = 'ball_pressure' THEN 'ball'
         WHEN ed.exercise_category = 'hand' THEN 'hand'
-        WHEN ed.exercise_category = 'leg' THEN 'leg'
-        ELSE 'full_body'
+        ELSE 'leg'
     END
 """
 
@@ -172,6 +175,7 @@ def get_center_trend(care_center_id: int, days: int = 7):
                 WHERE u.care_center_id = %s
                   AND s.status = 'completed'
                   AND s.ended_at >= CURRENT_DATE - ({days} - 1)
+                  AND {_CATEGORY_FILTER_SQL}
                 GROUP BY bucket_date, bucket
                 ORDER BY bucket_date;
             """, (care_center_id,))
@@ -182,7 +186,7 @@ def get_center_trend(care_center_id: int, days: int = 7):
     points: dict[str, dict] = {}
     for r in rows:
         key = r["bucket_date"].isoformat()
-        points.setdefault(key, {"date": key, "hand": 0, "leg": 0, "ball": 0, "full_body": 0})
+        points.setdefault(key, {"date": key, "hand": 0, "leg": 0, "ball": 0})
         points[key][r["bucket"]] = r["cnt"]
     return sorted(points.values(), key=lambda p: p["date"])
 
@@ -210,6 +214,7 @@ def list_residents(care_center_id: int, categories: list[str] | None, sort: str 
                     FROM exercise_sessions s
                     JOIN exercise_definitions ed ON ed.exercise_id = s.exercise_id
                     WHERE s.status = 'completed'
+                      AND {_CATEGORY_FILTER_SQL}
                     GROUP BY s.user_id, bucket
                 ),
                 pivot AS (
@@ -217,8 +222,7 @@ def list_residents(care_center_id: int, categories: list[str] | None, sort: str 
                         user_id,
                         COALESCE(SUM(cnt) FILTER (WHERE bucket = 'hand'), 0) AS hand_count,
                         COALESCE(SUM(cnt) FILTER (WHERE bucket = 'leg'), 0) AS leg_count,
-                        COALESCE(SUM(cnt) FILTER (WHERE bucket = 'ball'), 0) AS ball_count,
-                        COALESCE(SUM(cnt) FILTER (WHERE bucket = 'full_body'), 0) AS full_body_count
+                        COALESCE(SUM(cnt) FILTER (WHERE bucket = 'ball'), 0) AS ball_count
                     FROM per_bucket
                     GROUP BY user_id
                 )
@@ -227,7 +231,6 @@ def list_residents(care_center_id: int, categories: list[str] | None, sort: str 
                     COALESCE(p.hand_count, 0) AS hand_count,
                     COALESCE(p.leg_count, 0) AS leg_count,
                     COALESCE(p.ball_count, 0) AS ball_count,
-                    COALESCE(p.full_body_count, 0) AS full_body_count,
                     (SELECT MAX(s.ended_at)::date FROM exercise_sessions s
                      WHERE s.user_id = u.user_id AND s.status = 'completed') AS last_completed_date
                 FROM users u
@@ -298,6 +301,7 @@ def get_resident_trend(user_id: int, range_key: str):
                 WHERE s.user_id = %s
                   AND s.status = 'completed'
                   AND s.ended_at >= date_trunc('{granularity}', CURRENT_DATE) - INTERVAL '{interval}'
+                  AND {_CATEGORY_FILTER_SQL}
                 GROUP BY bucket_date, bucket
                 ORDER BY bucket_date;
             """, (user_id,))
@@ -308,7 +312,7 @@ def get_resident_trend(user_id: int, range_key: str):
     points: dict[str, dict] = {}
     for r in rows:
         key = r["bucket_date"].isoformat()
-        points.setdefault(key, {"date": key, "hand": 0, "leg": 0, "ball": 0, "full_body": 0})
+        points.setdefault(key, {"date": key, "hand": 0, "leg": 0, "ball": 0})
         points[key][r["bucket"]] = r["cnt"]
     return sorted(points.values(), key=lambda p: p["date"])
 
@@ -333,6 +337,7 @@ def get_resident_exercise_breakdown(user_id: int, range_key: str):
                 WHERE s.user_id = %s
                   AND s.status = 'completed'
                   AND s.ended_at >= date_trunc('{granularity}', CURRENT_DATE) - INTERVAL '{interval}'
+                  AND {_CATEGORY_FILTER_SQL}
                 GROUP BY bucket, ed.exercise_name
                 ORDER BY bucket, cnt DESC;
             """, (user_id,))

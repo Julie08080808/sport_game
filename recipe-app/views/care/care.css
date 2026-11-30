@@ -253,7 +253,6 @@ input:not([type=checkbox]):focus, select:focus { border-color: var(--primary); }
 .dot.hand { background: var(--primary); }
 .dot.leg { background: #8FB05C; }
 .dot.ball { background: var(--butter); }
-.dot.full_body { background: var(--indigo); }
 /* AI 飲食觀察：兔農夫陪著看 */
 .observation {
   display: flex; gap: 16px; align-items: center;
