@@ -38,7 +38,7 @@ def get_all_scene_status(user_id):
                 WHERE us.user_id=%s AND s.is_active ORDER BY us.scene_id''', (user_id,))
             rows = [dict(r) for r in cur.fetchall()]
             cur.execute(
-                'SELECT * FROM scene_level_definitions ORDER BY scene_id,scene_level')
+                'SELECT * FROM scene_level_definitions WHERE is_active ORDER BY scene_id,scene_level')
             definitions = cur.fetchall()
             for r in rows:
                 nxt = next(
@@ -68,7 +68,7 @@ def purchase_scene_level(user_id, scene_id, target_level, request_id):
                 return dict(success=True, idempotent_replay=True, purchase=dict(old), money=stats['money'])
             scene = _scene(cur, user_id, scene_id)
             cur.execute(
-                'SELECT * FROM scene_level_definitions WHERE scene_id=%s AND scene_level=%s', (scene_id, target_level))
+                'SELECT * FROM scene_level_definitions WHERE scene_id=%s AND scene_level=%s AND is_active', (scene_id, target_level))
             definition = cur.fetchone()
             upgrade_rule(scene, definition, stats['money'])
             cost = definition['unlock_cost']
