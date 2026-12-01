@@ -5,6 +5,11 @@
 一次算好：累計（從第一次運動到現在）、今天、本週（週一～週日）、本月（每週一根、跟上個月比）、
 連續運動天數、最近 7 天要加強的地方。
 
+分類（2026-12-01 加球類，跟照護中心後台 care_model 同一套）：
+  球類 ball：exercise_definitions.input_type = 'ball_pressure'（握球、雙手按球、腳踩球，不分手腳）
+  手部 hand／腳部 leg：其他運動照 exercise_body_part
+建議（_advice）的手腳平衡仍照 exercise_body_part 算（握球算手、踩球算腳），跟原本一樣。
+
 時間：exercise_logs.started_at 是不含時區的時間，照資料庫的時區存；這裡一律換成台灣時間再分日。
 建議文字只用來鼓勵，不是醫療判斷；門檻集中在下面的常數，要調直接改這裡。
 """
@@ -29,11 +34,26 @@ NAME_OVERRIDES = {
     "HAND_GRIP": "握球",
     "HAND_DUAL_PRESS": "雙手按球",
 }
-PART_LABELS = {"hand": "手部", "leg": "腳部"}
+PART_LABELS = {"hand": "手部", "leg": "腳部", "ball": "球類"}
+PARTS = ("hand", "leg", "ball")
 
 
 def _part(body_part):
+    """手腳平衡建議用：只看 exercise_body_part。"""
     return body_part if body_part in ("hand", "leg") else "other"
+
+
+def _bucket(row):
+    """畫面上的三類：球類、手部、腳部（SQL 已經算好 row["part"]）。"""
+    return row["part"] if row["part"] in PARTS else "other"
+
+
+def _buckets():
+    return {k: _empty() for k in PARTS}
+
+
+def _finish_all(buckets):
+    return {k: _finish(buckets[k]) for k in PARTS}
 
 
 def _minutes(seconds):
@@ -65,6 +85,7 @@ def get_exercise_summary(user_id: int) -> dict:
             cur.execute("""
                 SELECT (l.started_at AT TIME ZONE current_setting('TimeZone') AT TIME ZONE 'Asia/Taipei')::date AS day,
                        l.exercise_body_part, l.exercise_type,
+                       CASE WHEN d.input_type = 'ball_pressure' THEN 'ball' ELSE l.exercise_body_part END AS part,
                        COALESCE(d.exercise_name, l.exercise_type) AS exercise_name,
                        COALESCE(l.actual_count, 0) AS actual_count,
                        COALESCE(l.duration_seconds, 0) AS duration_seconds,
@@ -82,16 +103,18 @@ def get_exercise_summary(user_id: int) -> dict:
             """, (user_id,))
             active_days_desc = [r["day"] for r in cur.fetchall()]
 
-            # 累計：全部的紀錄（不限最近幾天），照手部／腳部分開加總
+            # 累計：全部的紀錄（不限最近幾天），照球類／手部／腳部分開加總
             cur.execute("""
-                SELECT exercise_body_part,
+                SELECT CASE WHEN d.input_type = 'ball_pressure' THEN 'ball' ELSE l.exercise_body_part END AS part,
                        count(*) AS sessions,
-                       count(*) FILTER (WHERE result = 'completed') AS completed,
-                       COALESCE(sum(actual_count), 0) AS reps,
-                       COALESCE(sum(duration_seconds), 0) AS seconds,
-                       min((started_at AT TIME ZONE current_setting('TimeZone') AT TIME ZONE 'Asia/Taipei')::date) AS first_day
-                FROM exercise_logs WHERE user_id = %s
-                GROUP BY exercise_body_part
+                       count(*) FILTER (WHERE l.result = 'completed') AS completed,
+                       COALESCE(sum(l.actual_count), 0) AS reps,
+                       COALESCE(sum(l.duration_seconds), 0) AS seconds,
+                       min((l.started_at AT TIME ZONE current_setting('TimeZone') AT TIME ZONE 'Asia/Taipei')::date) AS first_day
+                FROM exercise_logs l
+                LEFT JOIN exercise_definitions d ON d.exercise_id = l.exercise_id
+                WHERE l.user_id = %s
+                GROUP BY 1
             """, (user_id,))
             totals = cur.fetchall()
 
@@ -101,8 +124,8 @@ def get_exercise_summary(user_id: int) -> dict:
 
 
 def _total(groups: list, active_days_desc: list) -> dict:
-    """累計運動：做了幾次（每做一個任務或自主運動算一次）、完成幾次、手部／腳部各幾下幾分鐘、運動過幾天。"""
-    parts = {"hand": {"count": 0, "seconds": 0}, "leg": {"count": 0, "seconds": 0}}
+    """累計運動：做了幾次（每做一個任務或自主運動算一次）、完成幾次、手部／腳部／球類各幾下幾分鐘、運動過幾天。"""
+    parts = _buckets()
     sessions = completed = 0
     first = None
     for g in groups:
@@ -110,7 +133,7 @@ def _total(groups: list, active_days_desc: list) -> dict:
         completed += g["completed"]
         if g["first_day"] is not None and (first is None or g["first_day"] < first):
             first = g["first_day"]
-        p = _part(g["exercise_body_part"])
+        p = _bucket(g)
         if p in parts:
             parts[p]["count"] += int(g["reps"])
             parts[p]["seconds"] += int(g["seconds"])
@@ -119,15 +142,14 @@ def _total(groups: list, active_days_desc: list) -> dict:
         "completed": completed,
         "active_days": len(active_days_desc),
         "since": first.isoformat() if first else None,
-        "hand": _finish(parts["hand"]),
-        "leg": _finish(parts["leg"]),
-        "minutes": _minutes(parts["hand"]["seconds"] + parts["leg"]["seconds"]),
+        **_finish_all(parts),
+        "minutes": _minutes(sum(b["seconds"] for b in parts.values())),
     }
 
 
 def _build(today: date, rows: list, active_days_desc: list) -> dict:
     # ── 今天 ──
-    today_parts = {"hand": _empty(), "leg": _empty()}
+    today_parts = _buckets()
     today_sessions = today_completed = 0
     for r in rows:
         if r["day"] != today:
@@ -135,7 +157,7 @@ def _build(today: date, rows: list, active_days_desc: list) -> dict:
         today_sessions += 1
         if r["result"] == "completed":
             today_completed += 1
-        p = _part(r["exercise_body_part"])
+        p = _bucket(r)
         if p in today_parts:
             _add(today_parts[p], r)
     today_seconds = sum(b["seconds"] for b in today_parts.values())
@@ -143,45 +165,45 @@ def _build(today: date, rows: list, active_days_desc: list) -> dict:
     # ── 本週（週一開始）每天 ──
     monday = today - timedelta(days=today.weekday())
     week_days = []
-    week_parts = {"hand": _empty(), "leg": _empty()}
+    week_parts = _buckets()
     for i in range(7):
         d = monday + timedelta(days=i)
-        parts = {"hand": _empty(), "leg": _empty()}
+        parts = _buckets()
         for r in rows:
-            if r["day"] == d and _part(r["exercise_body_part"]) in parts:
-                _add(parts[_part(r["exercise_body_part"])], r)
-                _add(week_parts[_part(r["exercise_body_part"])], r)
+            if r["day"] == d and _bucket(r) in parts:
+                _add(parts[_bucket(r)], r)
+                _add(week_parts[_bucket(r)], r)
         week_days.append({
             "date": d.isoformat(), "label": WEEKDAY_LABELS[i], "future": d > today, "is_today": d == today,
-            "hand": _finish(parts["hand"]), "leg": _finish(parts["leg"]),
+            **_finish_all(parts),
         })
 
     # ── 本月：固定分 4 段（1–7、8–14、15–21、22–月底），每段一根，長輩比較好懂 ──
     first = today.replace(day=1)
     next_first = (first + timedelta(days=32)).replace(day=1)
     month_weeks = []
-    month_parts = {"hand": _empty(), "leg": _empty()}
+    month_parts = _buckets()
     for n, (lo, hi) in enumerate([(1, 8), (8, 15), (15, 22), (22, None)], start=1):
         start = first.replace(day=lo)
         end = first.replace(day=hi) if hi else next_first
-        parts = {"hand": _empty(), "leg": _empty()}
+        parts = _buckets()
         for r in rows:
-            if start <= r["day"] < end and _part(r["exercise_body_part"]) in parts:
-                _add(parts[_part(r["exercise_body_part"])], r)
-                _add(month_parts[_part(r["exercise_body_part"])], r)
+            if start <= r["day"] < end and _bucket(r) in parts:
+                _add(parts[_bucket(r)], r)
+                _add(month_parts[_bucket(r)], r)
         last = end - timedelta(days=1)
         month_weeks.append({
             "label": f"第{n}週",
             "range": f"{start.month}/{start.day}–{last.month}/{last.day}",
             "future": start > today, "is_current": start <= today < end,
-            "hand": _finish(parts["hand"]), "leg": _finish(parts["leg"]),
+            **_finish_all(parts),
         })
 
     prev_first = (first - timedelta(days=1)).replace(day=1)
-    prev_parts = {"hand": _empty(), "leg": _empty()}
+    prev_parts = _buckets()
     for r in rows:
-        if prev_first <= r["day"] < first and _part(r["exercise_body_part"]) in prev_parts:
-            _add(prev_parts[_part(r["exercise_body_part"])], r)
+        if prev_first <= r["day"] < first and _bucket(r) in prev_parts:
+            _add(prev_parts[_bucket(r)], r)
     month_active_days = len({r["day"] for r in rows if first <= r["day"] <= today})
 
     # ── 本週做最多的運動 ──
@@ -191,7 +213,7 @@ def _build(today: date, rows: list, active_days_desc: list) -> dict:
             key = r["exercise_type"]
             t = top.setdefault(key, {
                 "name": NAME_OVERRIDES.get(key, r["exercise_name"]),
-                "part": PART_LABELS.get(_part(r["exercise_body_part"]), "其他"),
+                "part": PART_LABELS.get(_bucket(r), "其他"),
                 "count": 0, "seconds": 0, "times": 0})
             t["count"] += r["actual_count"] or 0
             t["seconds"] += r["duration_seconds"] or 0
@@ -207,26 +229,22 @@ def _build(today: date, rows: list, active_days_desc: list) -> dict:
             "goal_minutes": DAILY_GOAL_MINUTES,
             "sessions": today_sessions,
             "completed": today_completed,
-            "hand": _finish(today_parts["hand"]),
-            "leg": _finish(today_parts["leg"]),
+            **_finish_all(today_parts),
         },
         "streak_days": _streak(today, active_days_desc),
         "week": {
             "start": monday.isoformat(),
             "days": week_days,
-            "hand": _finish(week_parts["hand"]),
-            "leg": _finish(week_parts["leg"]),
-            "active_days": sum(1 for d in week_days if d["hand"]["minutes"] + d["leg"]["minutes"] > 0
-                               or d["hand"]["count"] + d["leg"]["count"] > 0),
+            **_finish_all(week_parts),
+            "active_days": sum(1 for d in week_days
+                               if any(d[k]["minutes"] > 0 or d[k]["count"] > 0 for k in PARTS)),
         },
         "month": {
             "label": f"{today.month} 月",
             "weeks": month_weeks,
-            "hand": _finish(month_parts["hand"]),
-            "leg": _finish(month_parts["leg"]),
+            **_finish_all(month_parts),
             "active_days": month_active_days,
-            "last_month": {"label": f"{prev_first.month} 月",
-                           "hand": _finish(prev_parts["hand"]), "leg": _finish(prev_parts["leg"])},
+            "last_month": {"label": f"{prev_first.month} 月", **_finish_all(prev_parts)},
         },
         "top_exercises": top_list,
         "advice": _advice(today, rows),
